@@ -1,0 +1,22 @@
+services:
+  converter:
+    build:
+      context: .
+      args:
+        YT_DLP_VERSION: ${YT_DLP_VERSION:-2026.10.26}
+    ports:
+      - "${BIND_IP:-0.0.0.0}:${PORT:-3000}:3000"
+    environment:
+      JOB_TIMEOUT_MINUTES: ${JOB_TIMEOUT_MINUTES:-60}
+      FILE_TTL_MINUTES: ${FILE_TTL_MINUTES:-60}
+      MAX_QUEUE: ${MAX_QUEUE:-10}
+    volumes:
+      - conversion-data:/data
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 20s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  conversion-data:

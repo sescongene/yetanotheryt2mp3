@@ -1,0 +1,14 @@
+{
+  "name": "youtube2mp3",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A LAN-friendly YouTube audio and video converter",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": { "express": "5.3.0", "helmet": "8.3.0" }
+}
