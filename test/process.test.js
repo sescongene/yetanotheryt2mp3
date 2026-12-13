@@ -18,6 +18,22 @@ test('process runner bounds stdout and reports missing executables', async () =>
   await assert.rejects(run('/nonexistent/wavedrop-tool', []), error => error.code === 'ENOENT');
 });
 
+test('streamed stdout bounds each line without accumulating progress output', async () => {
+  const lines = [];
+  const result = await run(process.execPath, ['-e', 'process.stdout.write("progress\\r\\n".repeat(20) + "finished")'], {
+    captureStdout: false,
+    maxOutput: 16,
+    onLine: line => lines.push(line)
+  });
+  assert.equal(result, '');
+  assert.deepEqual(lines, [...Array(20).fill('progress'), 'finished']);
+  await assert.rejects(run(process.execPath, ['-e', 'process.stdout.write("x".repeat(17))'], {
+    captureStdout: false,
+    maxOutput: 16,
+    onLine: () => {}
+  }), /too much output/);
+});
+
 test('split UTF-8 output preserves non-English video titles', async () => {
   const result = await run(process.execPath, ['-e', 'const b=Buffer.from("音楽");process.stdout.write(b.subarray(0,1));setTimeout(()=>process.stdout.write(b.subarray(1)),10)']);
   assert.equal(result, '音楽');

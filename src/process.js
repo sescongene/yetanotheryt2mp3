@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 
 // Own a process group so cancelling yt-dlp also stops the FFmpeg children it launches.
-export function run(command, args, { signal, onLine, maxOutput = 8 * 1024 * 1024 } = {}) {
+export function run(command, args, { signal, onLine, captureStdout = true, maxOutput = 8 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
     const grouped = process.platform !== 'win32';
@@ -17,16 +17,25 @@ export function run(command, args, { signal, onLine, maxOutput = 8 * 1024 * 1024
       killTimer ??= setTimeout(() => kill('SIGKILL'), 1500);
       killTimer.unref();
     }
+    function outputLimitExceeded() {
+      failure = new Error('The conversion tool returned too much output.');
+      abort();
+    }
     signal?.addEventListener('abort', abort, { once: true });
-    child.stdout.on('data', chunk => {
-      const text = chunk.toString();
-      if (output.length + text.length > maxOutput) {
-        failure = new Error('The conversion tool returned too much output.'); abort(); return;
+    child.stdout.on('data', text => {
+      if (failure || signal?.aborted) return;
+      if (captureStdout) {
+        if (output.length + text.length > maxOutput) return outputLimitExceeded();
+        output += text;
       }
-      output += text;
-      pending += text;
-      const lines = pending.split(/\r?\n/); pending = lines.pop();
-      for (const line of lines) onLine?.(line);
+      if (!onLine) return;
+      const lines = (pending + text).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        if (line.length > maxOutput) return outputLimitExceeded();
+        onLine(line.endsWith('\r') ? line.slice(0, -1) : line);
+      }
+      if (pending.length > maxOutput) outputLimitExceeded();
     });
     child.stderr.on('data', chunk => { errors = (errors + chunk.toString()).slice(-16000); });
     child.once('error', error => { failure = error; });
@@ -35,8 +44,8 @@ export function run(command, args, { signal, onLine, maxOutput = 8 * 1024 * 1024
       signal?.removeEventListener('abort', abort);
       // Descendants may outlive their parent if the parent exits during cancellation.
       if (signal?.aborted) { kill('SIGKILL'); return reject(signal.reason); }
-      if (pending) onLine?.(pending);
       if (failure) { kill('SIGKILL'); return reject(failure); }
+      if (pending) onLine?.(pending);
       if (code !== 0) {
         const error = new Error(errors || `${command} exited with code ${code}.`);
         error.tool = command; return reject(error);

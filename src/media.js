@@ -10,6 +10,9 @@ const executables = {
   ffprobe: process.env.FFPROBE_PATH || 'ffprobe'
 };
 const baseArgs = ['--ignore-config', '--no-cache-dir', '--no-playlist', '--no-warnings', '--socket-timeout', '20', '--retries', '2', '--js-runtimes', `node:${process.execPath}`];
+// Full yt-dlp metadata can include large fragment lists for every format.
+const previewTemplate = '{"video":%(.{title,thumbnail,duration,channel,uploader,is_live,is_upcoming,_type})j,'
+  + '"formats":%(formats.:.{width,height,vcodec,url,protocol,has_drm}|[])j}';
 
 export async function dependencyHealth() {
   const checks = await Promise.all(Object.entries(executables).map(async ([name, bin]) => {
@@ -23,8 +26,8 @@ export async function dependencyHealth() {
 }
 
 export async function preview(url, signal) {
-  const result = await run(executables.ytdlp, [...baseArgs, '--skip-download', '--dump-single-json', '--', url], { signal });
-  const info = JSON.parse(result);
+  const result = await run(executables.ytdlp, [...baseArgs, '--skip-download', '--print', previewTemplate, '--', url], { signal });
+  const { video: info, formats } = JSON.parse(result);
   if (info.is_live || info.is_upcoming) throw new AppError('Live and upcoming videos are not supported. Choose a finished video.');
   if (info._type === 'playlist') throw new AppError('Choose a single video.');
   return {
@@ -32,7 +35,7 @@ export async function preview(url, signal) {
     thumbnail: /^https:\/\/(?:i|img)\.ytimg\.com\//.test(info.thumbnail || '') ? info.thumbnail : null,
     duration: Number.isFinite(info.duration) ? info.duration : null,
     channel: info.channel || info.uploader || '',
-    videoQualities: videoQualities(info.formats)
+    videoQualities: videoQualities(formats)
   };
 }
 
@@ -48,12 +51,12 @@ export async function convert(job, { signal, update }) {
   let source;
   await run(executables.ytdlp, [...baseArgs,
     '--newline', '--progress', '--no-simulate',
-    '--progress-template', 'download:__PROGRESS__%(progress)j',
+    '--progress-template', 'download:__PROGRESS__%(progress.{downloaded_bytes,total_bytes,total_bytes_estimate})j',
     '--print', 'after_move:__FILE__%(filepath)j',
     '--merge-output-format', 'mkv', '-f', selector,
     '-S', 'vcodec:h264,acodec:aac',
     '-o', path.join(job.directory, 'source.%(ext)s'), '--', job.url
-  ], { signal, onLine(line) {
+  ], { signal, captureStdout: false, onLine(line) {
     if (line.startsWith('__FILE__')) {
       try { source = JSON.parse(line.slice(8)); } catch { /* Invalid output is rejected below. */ }
     }

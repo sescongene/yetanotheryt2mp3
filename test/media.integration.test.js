@@ -14,7 +14,30 @@ test('real FFmpeg preserves selected source resolution, handles portrait video, 
   await run('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=480x854:rate=15', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '1', '-c:v', 'libvpx-vp9', '-c:a', 'libopus', portraitFixture]);
   // Replace only the network downloader. Exercise the production conversion code and real FFmpeg.
   const downloader = path.join(root, 'fixture-downloader.mjs');
-  await writeFile(downloader, `#!${process.execPath}\nimport { copyFile } from 'node:fs/promises';\nconst args=process.argv.slice(2);\nconst portrait=args.at(-1).includes('portrait');\nif(args.includes('--dump-single-json'))console.log(JSON.stringify({title:'Fixture video',duration:1,channel:'Test',formats:[{width:portrait?480:640,height:portrait?854:480,vcodec:'vp9',url:'https://example.test/video'}]}));\nelse {const output=args[args.indexOf('-o')+1].replace('%(ext)s','webm');await copyFile(portrait?${JSON.stringify(portraitFixture)}:${JSON.stringify(fixture)},output);console.log('__PROGRESS__'+JSON.stringify({downloaded_bytes:100,total_bytes:100}));console.log('__FILE__'+JSON.stringify(output));}\n`, { mode: 0o755 });
+  await writeFile(downloader, `#!${process.execPath}
+import { once } from 'node:events';
+import { copyFile } from 'node:fs/promises';
+const args = process.argv.slice(2);
+const portrait = args.at(-1).includes('portrait');
+if (args.includes('--skip-download')) {
+  console.log(JSON.stringify({
+    video: { title: 'Fixture video', duration: 1, channel: 'Test' },
+    formats: [{ width: portrait ? 480 : 640, height: portrait ? 854 : 480, vcodec: 'vp9', url: 'https://example.test/video' }]
+  }));
+} else {
+  const output = args[args.indexOf('-o') + 1].replace('%(ext)s', 'webm');
+  await copyFile(portrait ? ${JSON.stringify(portraitFixture)} : ${JSON.stringify(fixture)}, output);
+  if (output.includes('/mp4-480-false/')) {
+    // Exceed the old 8 MiB cap before reporting the output file.
+    const batch = '__PROGRESS__{"downloaded_bytes":50,"total_bytes_estimate":100}\\n'.repeat(1024);
+    for (let i = 0; i < 150; i++) {
+      if (!process.stdout.write(batch)) await once(process.stdout, 'drain');
+    }
+  }
+  console.log('__PROGRESS__' + JSON.stringify({ downloaded_bytes: 100, total_bytes: 100 }));
+  console.log('__FILE__' + JSON.stringify(output));
+}
+`, { mode: 0o755 });
   process.env.YT_DLP_PATH = downloader;
   const { convert, preview } = await import('../src/media.js');
   assert.deepEqual((await preview('https://example.test/video')).videoQualities, [480]);
@@ -24,6 +47,7 @@ test('real FFmpeg preserves selected source resolution, handles portrait video, 
     const result = await convert({ directory, url: portrait ? 'https://example.test/portrait' : 'https://example.test/video', format, quality }, { signal: new AbortController().signal, update: update => updates.push(update) });
     assert.ok(result.size > 0);
     assert.ok(updates.some(update => update.status === 'downloading'));
+    if (format === 'mp4' && quality === 480 && !portrait) assert.ok(updates.some(update => update.progress === 50));
     assert.ok(updates.some(update => update.progress === 100));
     assert.ok(updates.some(update => update.status === 'processing'));
     return JSON.parse(await run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', result.file])).streams;
